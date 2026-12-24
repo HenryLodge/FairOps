@@ -191,6 +191,35 @@ function FlyTo({ center }: { center: [number, number] }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Cancels map work that Leaflet 1.9 leaves pending after map.remove() */
+/* ------------------------------------------------------------------ */
+type LeafletMapInternals = {
+  _animatingZoom?: boolean;
+  scrollWheelZoom?: { _timer?: ReturnType<typeof setTimeout> };
+};
+
+/**
+ * Leaflet does not cancel a zoom animation, wheel zoom or drag inertia when the
+ * map is removed. They then run without a map pane and throw "_leaflet_pos".
+ */
+function CancelPendingOnUnload() {
+  const map = useMap();
+  useEffect(() => {
+    const cancel = () => {
+      const internals = map as unknown as LeafletMapInternals;
+      internals._animatingZoom = false; // the zoom-end timer checks this first
+      clearTimeout(internals.scrollWheelZoom?._timer);
+      map.panBy = () => map; // drag inertia calls this on the next frame
+    };
+    map.on('unload', cancel);
+    return () => {
+      map.off('unload', cancel);
+    };
+  }, [map]);
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
 /* Search bar rendered on top of the map                               */
 /* ------------------------------------------------------------------ */
 function MapSearchBar({
@@ -460,6 +489,8 @@ export default function VenueMap({
           scrollWheelZoom
           style={{ height: '100%', width: '100%' }}
         >
+          <CancelPendingOnUnload />
+
           {/* Fly to new location when search result comes in */}
           {flyTarget && <FlyTo center={flyTarget} />}
 
