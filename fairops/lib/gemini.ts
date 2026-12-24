@@ -1,16 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
 import type { VenueMetrics } from './venueBounds';
-
-/* ------------------------------------------------------------------ */
-/* Client                                                              */
-/* ------------------------------------------------------------------ */
-
-const apiKey = process.env.GEMINI_API_KEY;
-if (!apiKey) {
-  console.warn('[gemini] GEMINI_API_KEY is not set — AI features will fail at runtime.');
-}
-
-export const genai = new GoogleGenAI({ apiKey: apiKey ?? '' });
 
 /**
  * Model to use for image generation.
@@ -21,7 +9,7 @@ export const IMAGE_MODEL = 'gemini-2.5-flash-image';
 /**
  * Model for Event Assistant chat (text-only, conversational).
  */
-export const CHAT_MODEL = 'gemini-2.0-flash';
+export const CHAT_MODEL = 'gemini-3.6-flash';
 
 /* ------------------------------------------------------------------ */
 /* Types for prompt inputs                                             */

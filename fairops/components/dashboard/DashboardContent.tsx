@@ -6,6 +6,8 @@ import dynamic from 'next/dynamic';
 import { useWallet } from '@solana/wallet-adapter-react';
 import type { GridBounds } from './GridOverlay';
 import type { DrawnShape } from './VenueMap';
+import { isGeminiKeyProblem } from '@/lib/geminiKeyShared';
+import { useGeminiKey } from '@/lib/useGeminiKey';
 import { useDashboardStats, type Attractions } from './DashboardStatsContext';
 import LayoutDisplay, { type LayoutData } from './LayoutDisplay';
 
@@ -122,6 +124,8 @@ export function DashboardContent() {
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<{ message: string; keyProblem: boolean } | null>(null);
+  const { keyHeaders } = useGeminiKey();
   const [empty, setEmpty] = useState(false);
 
   /* AI layout state */
@@ -344,28 +348,31 @@ export function DashboardContent() {
     const eid = eventIdRef.current;
     if (!eid || optimizing) return;
     setOptimizing(true);
+    setAiError(null);
     setViewMode('layout');
     try {
       const res = await fetch('/api/copilot/optimize', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...keyHeaders },
         body: JSON.stringify({ eventId: eid }),
       });
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(
-          (body as { error?: string }).error ?? `Optimize failed (${res.status})`
-        );
+        const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        setAiError({
+          message: body.error ?? `Optimize failed (${res.status})`,
+          keyProblem: isGeminiKeyProblem(body.code),
+        });
+        return;
       }
       // Reload event detail to pick up the new layout from DB
       await loadDetail(eid);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Optimize failed');
+      setAiError({ message: err instanceof Error ? err.message : 'Optimize failed', keyProblem: false });
     } finally {
       setOptimizing(false);
     }
-  }, [optimizing, loadDetail]);
+  }, [optimizing, loadDetail, keyHeaders]);
 
   /* ---- AI refine handler ---- */
   const handleRefine = useCallback(
@@ -373,27 +380,30 @@ export function DashboardContent() {
       const eid = eventIdRef.current;
       if (!eid || refining) return;
       setRefining(true);
+      setAiError(null);
       try {
         const res = await fetch('/api/copilot/refine', {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...keyHeaders },
           body: JSON.stringify({ eventId: eid, feedback }),
         });
         if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(
-            (body as { error?: string }).error ?? `Refine failed (${res.status})`
-          );
+          const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+          setAiError({
+            message: body.error ?? `Refine failed (${res.status})`,
+            keyProblem: isGeminiKeyProblem(body.code),
+          });
+          return;
         }
         await loadDetail(eid);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Refine failed');
+        setAiError({ message: err instanceof Error ? err.message : 'Refine failed', keyProblem: false });
       } finally {
         setRefining(false);
       }
     },
-    [refining, loadDetail],
+    [refining, loadDetail, keyHeaders],
   );
 
   /* Listen for "optimize-layout" custom DOM event dispatched by Sidebar */
@@ -575,6 +585,38 @@ export function DashboardContent() {
               )}
             </button>
           </div>
+
+          {aiError && (
+            <div
+              role="alert"
+              className="flex shrink-0 items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm"
+              style={{
+                borderColor: 'var(--color-accent)',
+                background: 'var(--color-surface)',
+                color: 'var(--color-text)',
+              }}
+            >
+              <span>{aiError.message}</span>
+              {aiError.keyProblem ? (
+                <Link
+                  href="/settings"
+                  className="shrink-0 font-medium underline"
+                  style={{ color: 'var(--color-accent)' }}
+                >
+                  Open Settings
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAiError(null)}
+                  className="shrink-0 font-medium underline"
+                  style={{ color: 'var(--color-text-secondary)' }}
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          )}
 
           {/* ---- Main content area ---- */}
           <div

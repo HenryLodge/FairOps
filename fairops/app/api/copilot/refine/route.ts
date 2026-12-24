@@ -1,6 +1,7 @@
 import { getSessionForApi } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
-import { genai, IMAGE_MODEL, buildRefinePrompt } from '@/lib/gemini';
+import { IMAGE_MODEL, buildRefinePrompt } from '@/lib/gemini';
+import { geminiErrorResponse, getGeminiClient } from '@/lib/geminiKey';
 import { NextResponse } from 'next/server';
 
 /* ------------------------------------------------------------------ */
@@ -57,6 +58,9 @@ export async function POST(request: Request) {
     }
 
     /* ---------- 2. Parse body ---------- */
+    const { genai, errorResponse } = getGeminiClient(request);
+    if (errorResponse) return errorResponse;
+
     const body = await request.json();
     const { eventId, feedback } = body as {
       eventId?: string;
@@ -219,6 +223,9 @@ export async function POST(request: Request) {
       },
     });
   } catch (err) {
+    const geminiResponse = geminiErrorResponse(err, 'refine');
+    if (geminiResponse) return geminiResponse;
+
     console.error('[refine] Unhandled error:', err);
     return NextResponse.json(
       {

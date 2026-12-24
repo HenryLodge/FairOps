@@ -3,6 +3,8 @@
 import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { MessageSquare, Send, PanelRightClose, Loader2 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import { isGeminiKeyProblem } from '@/lib/geminiKeyShared';
+import { useGeminiKey } from '@/lib/useGeminiKey';
 import { useDashboardStats } from './DashboardStatsContext';
 
 const QUICK_ACTIONS = [
@@ -43,6 +45,11 @@ const markdownComponents = {
     </ol>
   ),
   li: ({ children }: MarkdownChildProps) => <li className="leading-snug">{children}</li>,
+  a: ({ children, href }: MarkdownChildProps & { href?: string }) => (
+    <a href={href} className="underline" style={{ color: 'var(--color-accent)' }}>
+      {children}
+    </a>
+  ),
   strong: ({ children }: MarkdownChildProps) => <strong className="font-semibold">{children}</strong>,
   h1: ({ children }: MarkdownChildProps) => (
     <h1 className="text-base font-semibold mt-3 mb-1 first:mt-0" style={{ color: 'var(--color-text)' }}>
@@ -63,6 +70,7 @@ const markdownComponents = {
 
 export function RightPanel({ onClose }: RightPanelProps) {
   const { eventId } = useDashboardStats();
+  const { keyHeaders } = useGeminiKey();
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -117,15 +125,18 @@ export function RightPanel({ onClose }: RightPanelProps) {
       try {
         const res = await fetch('/api/copilot/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...keyHeaders },
           body: JSON.stringify({ eventId, message: trimmed }),
         });
-        const data = (await res.json()) as { reply?: string; error?: string };
+        const data = (await res.json()) as { reply?: string; error?: string; code?: string };
         if (!res.ok) {
           const errText = data.error ?? 'Something went wrong';
           setMessages((prev) => [
             ...prev,
-            { id: generateId(), role: 'assistant', content: `Error: ${errText}` },
+            { id: generateId(), role: 'assistant', content: isGeminiKeyProblem(data.code)
+                ? `${errText} [Open Settings](/settings)`
+                : `Error: ${errText}`,
+            },
           ]);
           return;
         }
@@ -146,7 +157,7 @@ export function RightPanel({ onClose }: RightPanelProps) {
         setSending(false);
       }
     },
-    [eventId]
+    [eventId, keyHeaders]
   );
 
   const handleQuickAction = useCallback(

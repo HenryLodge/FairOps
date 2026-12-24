@@ -1,6 +1,7 @@
 import { getSessionForApi } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
-import { genai, CHAT_MODEL, buildChatSystemPrompt, type ChatEventContext } from '@/lib/gemini';
+import { CHAT_MODEL, buildChatSystemPrompt, type ChatEventContext } from '@/lib/gemini';
+import { geminiErrorResponse, getGeminiClient } from '@/lib/geminiKey';
 import { NextResponse } from 'next/server';
 
 const MAX_HISTORY = 20;
@@ -81,6 +82,9 @@ export async function POST(request: Request) {
         { status: 403 }
       );
     }
+
+    const { genai, errorResponse } = getGeminiClient(request);
+    if (errorResponse) return errorResponse;
 
     const body = await request.json().catch(() => ({}));
     const { eventId, message } = body as { eventId?: string; message?: string };
@@ -223,6 +227,9 @@ export async function POST(request: Request) {
       messageId: messageId ?? null,
     });
   } catch (err) {
+    const geminiResponse = geminiErrorResponse(err, 'chat POST');
+    if (geminiResponse) return geminiResponse;
+
     console.error('[chat POST] error:', err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Failed to send message' },

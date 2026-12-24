@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-Open [https://fair-ops.vercel.app](https://fair-ops.vercel.app). You must configure environment variables (Supabase, Auth0, Gemini, Solana) in `.env.local` before the app works fully. See the [repository README](../README.md) for full setup and deployment.
+Open [http://localhost:3000](http://localhost:3000). You must configure environment variables (Supabase, Auth0, Solana, and optionally Gemini) in `.env.local`, starting from `.env.example`, before the app works fully. See the [repository README](../README.md) for full setup and deployment.
 
 ## Scripts
 
