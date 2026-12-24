@@ -31,9 +31,9 @@ export default function ResetSetupButton() {
       type="button"
       onClick={handleClick}
       disabled={loading}
-      className="button logout"
+      className="button logout text-zinc-300!"
     >
-      {loading ? "Resetting…" : "Reset organizer/vendor setup"}
+      {loading ? "Resetting…" : "Reset role"}
     </button>
   );
 }
