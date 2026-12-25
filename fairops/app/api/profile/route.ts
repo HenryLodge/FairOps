@@ -1,5 +1,6 @@
 import { getSessionForApi } from '@/lib/auth';
 import { getProfileByAuth0Sub } from '@/lib/profile';
+import { serverError } from '@/lib/apiError';
 import { NextResponse } from 'next/server';
 
 export async function GET() {
@@ -15,12 +16,6 @@ export async function GET() {
     const profile = await getProfileByAuth0Sub(auth.user.sub);
     return NextResponse.json({ profile });
   } catch (err) {
-    console.error('GET /api/profile error:', err);
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : 'Failed to fetch profile',
-      },
-      { status: 500 }
-    );
+    return serverError('GET /api/profile', err, 'Failed to load profile');
   }
 }

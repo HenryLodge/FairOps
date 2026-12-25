@@ -36,6 +36,7 @@ type VendorRow = {
   power_needed?: boolean;
   booth_fee?: number | null;
   payment_status?: string | null;
+  payout_last_valid_block?: number | null;
   created_at?: string | null;
 };
 
@@ -126,6 +127,8 @@ export function DashboardContent() {
   const [error, setError] = useState<string | null>(null);
   const [aiError, setAiError] = useState<{ message: string; keyProblem: boolean } | null>(null);
   const { keyHeaders } = useGeminiKey();
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [empty, setEmpty] = useState(false);
 
   /* AI layout state */
@@ -269,51 +272,32 @@ export function DashboardContent() {
       const id = e.target.value;
       if (!id) return;
       setSelectedEventId(id);
+      setDecisionError(null);
       loadDetail(id);
     },
     [loadDetail]
   );
 
-  const handleApprove = useCallback(
-    async (vendorId: string) => {
-      if (!selectedEventId) return;
+  /** Approve or reject. Also used to finish a payment that an earlier request left unconfirmed. */
+  const handleDecision = useCallback(
+    async (vendorId: string, action: 'approve' | 'reject') => {
+      if (!selectedEventId || decidingId) return;
+      setDecidingId(vendorId);
+      setDecisionError(null);
       try {
-        const res = await fetch(`/api/vendors/${vendorId}/approve`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ boothFee: 100_000_000 }),
-        });
+        const res = await fetch(`/api/vendors/${vendorId}/${action}`, { method: 'PUT' });
         if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error((body as { error?: string }).error ?? 'Failed to approve');
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          setDecisionError(body.error ?? `Failed to ${action} vendor`);
         }
-        await loadDetail(selectedEventId);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to approve vendor');
+      } catch {
+        setDecisionError('Lost connection. Check the status below before trying again.');
       }
+      // Reload after a failure too: the application may have changed.
+      await loadDetail(selectedEventId, { clearData: false });
+      setDecidingId(null);
     },
-    [selectedEventId, loadDetail]
-  );
-
-  const handleReject = useCallback(
-    async (vendorId: string) => {
-      if (!selectedEventId) return;
-      try {
-        const res = await fetch(`/api/vendors/${vendorId}/reject`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error((body as { error?: string }).error ?? 'Failed to reject');
-        }
-        await loadDetail(selectedEventId);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to reject vendor');
-      }
-    },
-    [selectedEventId, loadDetail]
+    [selectedEventId, decidingId, loadDetail]
   );
 
   const handleSaveGrid = useCallback(
@@ -660,6 +644,11 @@ export function DashboardContent() {
             <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-secondary)' }}>
               Vendor applications
             </h2>
+            {decisionError && (
+              <p role="alert" className="mb-3 text-sm" style={{ color: '#F87171' }}>
+                {decisionError}
+              </p>
+            )}
             {eventData.vendors.length === 0 ? (
               <p className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
                 No applications yet.
@@ -705,21 +694,34 @@ export function DashboardContent() {
                         <>
                           <button
                             type="button"
-                            onClick={() => handleApprove(v.id)}
-                            className="rounded px-2 py-1 text-xs font-medium hover:opacity-90"
+                            onClick={() => handleDecision(v.id, 'approve')}
+                            disabled={decidingId !== null}
+                            className="rounded px-2 py-1 text-xs font-medium hover:opacity-90 disabled:opacity-50"
                             style={{ background: 'var(--color-accent)', color: 'var(--color-bg)' }}
                           >
-                            Approve
+                            {decidingId === v.id ? 'Working…' : 'Approve'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleReject(v.id)}
-                            className="rounded px-2 py-1 text-xs font-medium hover:opacity-90"
+                            onClick={() => handleDecision(v.id, 'reject')}
+                            disabled={decidingId !== null}
+                            className="rounded px-2 py-1 text-xs font-medium hover:opacity-90 disabled:opacity-50"
                             style={{ background: 'rgba(239, 68, 68, 0.9)', color: '#fff' }}
                           >
                             Deny
                           </button>
                         </>
+                      )}
+                      {v.status !== 'pending' && v.payment_status === 'escrowed' && v.payout_last_valid_block != null && (
+                        <button
+                          type="button"
+                          onClick={() => handleDecision(v.id, v.status === 'approved' ? 'approve' : 'reject')}
+                          disabled={decidingId !== null}
+                          className="rounded px-2 py-1 text-xs font-medium hover:opacity-90 disabled:opacity-50"
+                          style={{ background: 'var(--color-accent)', color: 'var(--color-bg)' }}
+                        >
+                          {decidingId === v.id ? 'Checking…' : 'Finish payment'}
+                        </button>
                       )}
                     </div>
                   </li>

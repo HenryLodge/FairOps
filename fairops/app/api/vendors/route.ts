@@ -1,8 +1,11 @@
 import { getSessionForApi } from '@/lib/auth';
+import { ownsEvent } from '@/lib/access';
+import { boothFeeLamports } from '@/lib/boothFee';
+import { dbErrorResponse, isDuplicate, reportError, serverError } from '@/lib/apiError';
 import { supabaseAdmin } from '@/lib/supabase';
 import { isValidUuid } from '@/lib/uuid';
 import { NextResponse } from 'next/server';
-import { getConnection, getEscrowPublicKey, verifyEscrowTransfer } from '@/lib/solana';
+import { getConnection, getEscrowPublicKey, PaymentVerificationError, verifyEscrowTransfer } from '@/lib/solana';
 
 const VENDOR_TYPES = ['food', 'game', 'merch', 'ride'] as const;
 
@@ -37,57 +40,53 @@ export async function GET(request: Request) {
         .order('created_at', { ascending: false });
 
       if (vendorError) {
-        console.error('GET /api/vendors (mine) error:', vendorError);
-        return NextResponse.json(
-          { error: vendorError.message },
-          { status: 500 }
-        );
+        return serverError('GET /api/vendors', vendorError, 'Failed to load applications');
       }
       return NextResponse.json({ vendors: vendorRows ?? [] });
     }
 
     const eventId = eventIdParam;
-    const eventCheck = await supabaseAdmin
-      .from('events')
-      .select('id')
-      .eq('id', eventId)
-      .single();
-    if (eventCheck.error || !eventCheck.data) {
-      return NextResponse.json(
-        { error: 'Event not found' },
-        { status: 404 }
-      );
+    // The event's owner sees every application; anyone else sees only their own.
+    let query = supabaseAdmin.from('vendors').select('*').eq('event_id', eventId);
+    if (!(await ownsEvent(eventId, auth.user.sub))) {
+      query = query.eq('user_id', auth.user.sub);
     }
-
-    const { data, error } = await supabaseAdmin
-      .from('vendors')
-      .select('*')
-      .eq('event_id', eventId)
-      .order('created_at', { ascending: true });
+    const { data, error } = await query.order('created_at', { ascending: true });
 
     if (error) {
-      console.error('GET /api/vendors error:', error);
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return serverError('GET /api/vendors', error, 'Failed to load applications');
     }
 
-    const raw = data ?? [];
-    const vendors =
-      auth.roles.includes('organizer')
-        ? raw
-        : raw.filter((v: { user_id?: string | null }) => v.user_id === auth.user.sub);
-    return NextResponse.json({ vendors });
+    return NextResponse.json({ vendors: data ?? [] });
   } catch (err) {
-    console.error('GET /api/vendors error:', err);
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : 'Failed to list vendors',
-      },
-      { status: 500 }
-    );
+    return serverError('GET /api/vendors', err, 'Failed to load applications');
   }
+}
+
+function alreadyAppliedResponse() {
+  return NextResponse.json(
+    { error: 'You have already applied to this event.' },
+    { status: 409 }
+  );
+}
+
+/**
+ * The vendor sent a payment but no application was saved for it. Report the
+ * signature and show it to the vendor, so the money can be traced and refunded.
+ */
+function unusedPaymentResponse(
+  reason: string,
+  status: number,
+  payment: { txSignature: string; walletAddress: string; eventId: string },
+  cause?: unknown
+) {
+  reportError('escrow-unused-payment', cause ?? new Error(reason), payment);
+  return NextResponse.json(
+    {
+      error: `${reason} Do not pay again. If you were charged, contact support with this payment reference: ${payment.txSignature}`,
+    },
+    { status }
+  );
 }
 
 export async function POST(request: Request) {
@@ -144,7 +143,7 @@ export async function POST(request: Request) {
 
     const eventCheck = await supabaseAdmin
       .from('events')
-      .select('id')
+      .select('id, default_booth_fee')
       .eq('id', eventId)
       .single();
     if (eventCheck.error || !eventCheck.data) {
@@ -165,32 +164,53 @@ export async function POST(request: Request) {
     // --- Escrow payment fields ---
     const txSignature = typeof body.txSignature === 'string' ? body.txSignature : null;
     const walletAddress = typeof body.walletAddress === 'string' ? body.walletAddress : null;
-    const boothFee = typeof body.boothFee === 'number' && Number.isInteger(body.boothFee) && body.boothFee > 0
-      ? body.boothFee
-      : null;
+    if (txSignature && !walletAddress) {
+      return NextResponse.json(
+        { error: 'walletAddress is required with txSignature' },
+        { status: 400 }
+      );
+    }
+    const payment = txSignature && walletAddress ? { txSignature, walletAddress, eventId } : null;
 
-    let paymentStatus = 'unpaid';
-    let paymentTx: string | null = null;
+    // The event sets the fee, never the request.
+    let boothFee = boothFeeLamports(eventCheck.data.default_booth_fee);
+
+    const { data: existing, error: existingError } = await supabaseAdmin
+      .from('vendors')
+      .select('id, escrow_tx')
+      .eq('event_id', eventId)
+      .eq('user_id', userId)
+      .limit(1);
+    if (existingError) {
+      if (payment) {
+        return unusedPaymentResponse('Your application could not be saved.', 500, payment, existingError);
+      }
+      return serverError('POST /api/vendors', existingError, 'Failed to submit application');
+    }
+    if (existing.length > 0) {
+      // A repeat of the request that already saved this payment is not a second payment.
+      if (!payment || existing[0].escrow_tx === payment.txSignature) return alreadyAppliedResponse();
+      return unusedPaymentResponse('You have already applied to this event.', 409, payment);
+    }
 
     // Verify the on-chain transaction if provided
-    if (txSignature && walletAddress && boothFee) {
+    if (payment) {
       try {
         const connection = getConnection();
         const escrowPubkey = getEscrowPublicKey();
-        await verifyEscrowTransfer(connection, {
-          signature: txSignature,
+        // Store what was really paid, because that is what a refund sends back.
+        boothFee = await verifyEscrowTransfer(connection, {
+          signature: payment.txSignature,
+          payer: payment.walletAddress,
           expectedLamports: boothFee,
           escrowWallet: escrowPubkey,
         });
-        paymentStatus = 'escrowed';
-        paymentTx = txSignature;
       } catch (verifyErr) {
-        console.error('POST /api/vendors: escrow verification failed:', verifyErr);
-        return NextResponse.json(
-          {
-            error: `Escrow verification failed: ${verifyErr instanceof Error ? verifyErr.message : 'Unknown error'}`,
-          },
-          { status: 400 }
+        if (verifyErr instanceof PaymentVerificationError) {
+          return unusedPaymentResponse(`Payment could not be verified: ${verifyErr.message}`, 400, payment);
+        }
+        return unusedPaymentResponse(
+          'Could not reach the Solana network to verify your payment.', 502, payment, verifyErr
         );
       }
     }
@@ -206,29 +226,34 @@ export async function POST(request: Request) {
         space_needed: spaceNeeded,
         power_needed: powerNeeded,
         booth_fee: boothFee,
-        payment_status: paymentStatus,
-        payment_tx: paymentTx,
+        payment_status: payment ? 'escrowed' : 'unpaid',
+        payment_tx: payment?.txSignature ?? null,
+        escrow_tx: payment?.txSignature ?? null,
         wallet_address: walletAddress,
       })
       .select()
       .single();
 
     if (error) {
-      console.error('POST /api/vendors error:', error);
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      if (isDuplicate(error, 'vendors_one_application_per_payment')) {
+        return NextResponse.json(
+          { error: 'This payment was already used for an application.' },
+          { status: 409 }
+        );
+      }
+      if (isDuplicate(error, 'vendors_one_application_per_event')) {
+        return payment
+          ? unusedPaymentResponse('You have already applied to this event.', 409, payment)
+          : alreadyAppliedResponse();
+      }
+      if (payment) {
+        return unusedPaymentResponse('Your application could not be saved.', 500, payment, error);
+      }
+      return dbErrorResponse('POST /api/vendors', error, 'Failed to submit application');
     }
 
     return NextResponse.json(data, { status: 201 });
   } catch (err) {
-    console.error('POST /api/vendors error:', err);
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : 'Failed to create vendor',
-      },
-      { status: 500 }
-    );
+    return serverError('POST /api/vendors', err, 'Failed to submit application');
   }
 }

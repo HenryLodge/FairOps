@@ -4,7 +4,10 @@
 
 FairOps replaces spreadsheets and cash handshakes with AI layout optimization, Solana escrow payments, and a unified organizer/vendor dashboard.
 
-**Live demo:** [fair-ops.vercel.app](https://fair-ops.vercel.app). Payments run on Solana devnet, so no real money is involved.
+There are two ways to use it:
+
+- **Live app:** [fair-ops.vercel.app](https://fair-ops.vercel.app). Nothing to install. Payments run on Solana devnet, so no real money is involved.
+- **Your own copy:** run it on your computer with your own accounts and data. See [Getting started](#getting-started). It does not connect to the live app.
 
 ---
 
@@ -75,8 +78,9 @@ npm install
 
 1. Create a project at [supabase.com](https://supabase.com).
 2. In the SQL Editor, run the contents of `fairops/supabase/schema.sql`.
-3. Run any migrations in `fairops/supabase/migrations/` if present.
-4. In Project Settings → API, copy the project URL and the **service_role** key (keep it secret).
+3. In Project Settings → API, copy the project URL and the **service_role** key (keep it secret).
+
+**Updating an existing database:** do not rerun `schema.sql`. Run any files in `fairops/supabase/migrations/` that you have not run yet, oldest first.
 
 ### 3. Auth0
 
@@ -84,7 +88,26 @@ npm install
 2. Set **Allowed Callback URLs** to `http://localhost:3000/auth/callback`.
 3. Set **Allowed Logout URLs** and **Allowed Web Origins** to `http://localhost:3000`. You add your deployed address later, under Deploy.
 4. Copy Domain, Client ID, Client Secret. Generate a long random string for `AUTH0_SECRET` (e.g. `openssl rand -hex 32`).
-5. (Optional) Configure roles (e.g. organizer / vendor) in Auth0 and map them in your app's claims.
+
+New users pick organizer or vendor on the setup page, so you do not need to set up roles in Auth0.
+
+<details>
+<summary>Optional: assign roles in Auth0 instead</summary>
+
+1. In Auth0, create roles named exactly `organizer` and `vendor`, and assign them to users.
+2. Under **Actions**, create a Post Login action with this code, deploy it, and add it to the Login flow. Use your own address as the prefix.
+
+   ```js
+   exports.onExecutePostLogin = async (event, api) => {
+     api.idToken.setCustomClaim('https://your-app.example.com/roles', event.authorization?.roles ?? []);
+   };
+   ```
+
+3. Set `AUTH0_ROLES_CLAIM=https://your-app.example.com/roles` to match.
+
+Roles from Auth0 take priority over the setup page. Users must log in again to pick up a change.
+
+</details>
 
 ### 4. Environment variables
 
@@ -117,6 +140,8 @@ ESCROW_WALLET_SECRET_KEY=your_escrow_wallet_secret_key
 NEXT_PUBLIC_ESCROW_WALLET_ADDRESS=your_escrow_public_address
 ```
 
+`.env.example` also lists optional settings for Auth0 roles and error monitoring.
+
 Never commit real keys.
 
 #### Gemini keys
@@ -125,6 +150,12 @@ Each organizer connects their own Gemini API key in **Settings**. It is saved on
 
 - **Local development:** if someone has not connected a key, the app falls back to `GEMINI_API_KEY`.
 - **Production:** `GEMINI_API_KEY` is ignored unless you also set `ALLOW_SHARED_GEMINI_KEY=true`. Only do that if you are willing to pay for every user's AI requests.
+
+The site's Content Security Policy ([`lib/csp.ts`](fairops/lib/csp.ts)) blocks injected scripts, which protects saved keys. If you add a service that the browser contacts directly, such as another map provider, add its address there.
+
+#### Error monitoring (optional)
+
+Errors always go to the server log. To also send them to [Sentry](https://sentry.io), create a Next.js project there and set `NEXT_PUBLIC_SENTRY_DSN` to its DSN. Only errors are sent, without request headers, bodies, cookies or user details. For readable stack traces, also set `SENTRY_ORG`, `SENTRY_PROJECT` and `SENTRY_AUTH_TOKEN` when building.
 
 ### 5. Run the app
 

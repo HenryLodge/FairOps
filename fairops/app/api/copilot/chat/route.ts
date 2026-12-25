@@ -1,6 +1,7 @@
 import { getSessionForApi } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
 import { CHAT_MODEL, buildChatSystemPrompt, type ChatEventContext } from '@/lib/gemini';
+import { reportError, serverError } from '@/lib/apiError';
 import { geminiErrorResponse, getGeminiClient } from '@/lib/geminiKey';
 import { NextResponse } from 'next/server';
 
@@ -57,11 +58,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ messages });
   } catch (err) {
-    console.error('[chat GET] error:', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to load chat' },
-      { status: 500 }
-    );
+    return serverError('GET /api/copilot/chat', err, 'Failed to load chat');
   }
 }
 
@@ -217,8 +214,8 @@ export async function POST(request: Request) {
       .select('id')
       .single();
 
-    if (userInsert.error) console.error('[chat POST] user insert error:', userInsert.error);
-    if (assistantInsert.error) console.error('[chat POST] assistant insert error:', assistantInsert.error);
+    if (userInsert.error) reportError('chat-save', userInsert.error);
+    if (assistantInsert.error) reportError('chat-save', assistantInsert.error);
 
     const messageId = assistantInsert.data?.id ?? null;
 
@@ -230,10 +227,6 @@ export async function POST(request: Request) {
     const geminiResponse = geminiErrorResponse(err, 'chat POST');
     if (geminiResponse) return geminiResponse;
 
-    console.error('[chat POST] error:', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to send message' },
-      { status: 500 }
-    );
+    return serverError('POST /api/copilot/chat', err, 'Failed to send message');
   }
 }

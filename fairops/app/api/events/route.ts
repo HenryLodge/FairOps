@@ -1,16 +1,22 @@
 import { getSessionForApi } from '@/lib/auth';
+import { dbErrorResponse, serverError } from '@/lib/apiError';
 import { supabaseAdmin } from '@/lib/supabase';
 import { NextResponse } from 'next/server';
 
 /**
- * List events from Supabase.
- * Auth can be added later via verifyAuth / requireRole.
+ * List events. Organizers get their own events. Vendors get every event they
+ * could apply to, limited to the public columns selected below.
  */
 export async function GET() {
   try {
     const { auth } = await getSessionForApi();
-    const organizerId =
-      auth?.roles?.includes('organizer') ? auth.user.sub : null;
+    if (!auth) {
+      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
+    }
+    const isOrganizer = auth.roles.includes('organizer');
+    if (!isOrganizer && !auth.roles.includes('vendor')) {
+      return NextResponse.json({ error: 'Finish account setup first' }, { status: 403 });
+    }
 
     let query = supabaseAdmin
       .from('events')
@@ -18,27 +24,19 @@ export async function GET() {
       .order('created_at', { ascending: false })
       .limit(5);
 
-    if (organizerId) {
-      query = query.eq('organizer_id', organizerId);
+    if (isOrganizer) {
+      query = query.eq('organizer_id', auth.user.sub);
     }
 
     const { data, error } = await query;
 
     if (error) {
-      console.error('Supabase events fetch error:', error);
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return dbErrorResponse('GET /api/events', error, 'Failed to load events');
     }
 
     return NextResponse.json({ events: data ?? [] });
   } catch (err) {
-    console.error('GET /api/events error:', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to fetch events' },
-      { status: 500 }
-    );
+    return serverError('GET /api/events', err, 'Failed to load events');
   }
 }
 
@@ -140,21 +138,11 @@ export async function POST(request: Request) {
       .single();
 
     if (error) {
-      console.error('POST /api/events error:', error);
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return dbErrorResponse('POST /api/events', error, 'Failed to create event');
     }
 
     return NextResponse.json(data, { status: 201 });
   } catch (err) {
-    console.error('POST /api/events error:', err);
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : 'Failed to create event',
-      },
-      { status: 500 }
-    );
+    return serverError('POST /api/events', err, 'Failed to create event');
   }
 }

@@ -1,6 +1,8 @@
 import { getSessionForApi } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
 import { IMAGE_MODEL, buildRefinePrompt } from '@/lib/gemini';
+import { serverError } from '@/lib/apiError';
+import { saveActiveLayout } from '@/lib/layouts';
 import { geminiErrorResponse, getGeminiClient } from '@/lib/geminiKey';
 import { NextResponse } from 'next/server';
 
@@ -179,40 +181,15 @@ export async function POST(request: Request) {
     /* ---------- 7. Parse reasoning + safety notes ---------- */
     const { reasoning, safetyNotes } = parseTextResponse(textContent);
 
-    /* ---------- 8. Deactivate existing active layouts ---------- */
-    await supabaseAdmin
-      .from('layouts')
-      .update({ is_active: false })
-      .eq('event_id', eventId)
-      .eq('is_active', true);
+    /* ---------- 8. Save as the active layout ---------- */
+    const layout = await saveActiveLayout(eventId, {
+      image: imageBase64,
+      mimeType: imageMimeType,
+      safetyNotes,
+      reasoning,
+    });
 
-    /* ---------- 9. Insert new refined layout ---------- */
-    const { data: layout, error: insertError } = await supabaseAdmin
-      .from('layouts')
-      .insert({
-        event_id: eventId,
-        layout_data: {
-          image: imageBase64,
-          mimeType: imageMimeType,
-          safetyNotes,
-        },
-        reasoning,
-        is_active: true,
-      })
-      .select('id, layout_data, reasoning, is_active')
-      .single();
-
-    if (insertError) {
-      console.error('[refine] Failed to save layout:', insertError);
-      return NextResponse.json(
-        { error: 'Failed to save refined layout' },
-        { status: 500 },
-      );
-    }
-
-    console.log('[refine] Refined layout saved:', layout.id);
-
-    /* ---------- 10. Return result ---------- */
+    /* ---------- 9. Return result ---------- */
     return NextResponse.json({
       layout: {
         id: layout.id,
@@ -226,13 +203,6 @@ export async function POST(request: Request) {
     const geminiResponse = geminiErrorResponse(err, 'refine');
     if (geminiResponse) return geminiResponse;
 
-    console.error('[refine] Unhandled error:', err);
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error ? err.message : 'Internal server error',
-      },
-      { status: 500 },
-    );
+    return serverError('refine', err, 'Failed to generate the layout. Please try again.');
   }
 }

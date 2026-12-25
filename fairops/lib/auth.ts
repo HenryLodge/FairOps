@@ -1,29 +1,19 @@
 import { auth0 } from "./auth0";
 import { getProfileByAuth0Sub } from "./profile";
+import { rolesFromSession, type AppRole } from "./roles";
 import { redirect } from "next/navigation";
 
-/**
- * Namespace used for custom claims added via Auth0 Post Login Action.
- * Must match the namespace configured in your Auth0 Action.
- */
-const CLAIMS_NAMESPACE = "https://fair-ops.vercel.app";
+export type { AppRole };
 
+/** Roles from the Auth0 claim if there are any, otherwise from the user's profile. */
 async function resolveRoles(
   user: { sub: string; [key: string]: unknown }
 ): Promise<AppRole[]> {
-  const jwtRoles: AppRole[] =
-    (user[`${CLAIMS_NAMESPACE}/roles`] as AppRole[] | undefined) ??
-    (user["fair-ops.vercel.app/roles"] as AppRole[] | undefined) ??
-    [];
-  if (jwtRoles.length > 0) return jwtRoles;
+  const tokenRoles = rolesFromSession(user);
+  if (tokenRoles.length > 0) return tokenRoles;
   const profile = await getProfileByAuth0Sub(user.sub);
-  if (profile?.role === "organizer" || profile?.role === "vendor") {
-    return [profile.role];
-  }
-  return [];
+  return profile ? [profile.role] : [];
 }
-
-export type AppRole = "organizer" | "vendor";
 
 export interface AuthResult {
   user: {
@@ -39,8 +29,7 @@ export interface AuthResult {
 /**
  * Verify that the current request has an authenticated session.
  *
- * - If authenticated, returns the user object and their roles (extracted from
- *   the custom `https://lotboss.com/roles` claim).
+ * - If authenticated, returns the user object and their roles.
  * - If not authenticated, redirects to `/auth/login` (default) or a custom path.
  *
  * Usage (Server Component / Route Handler):
