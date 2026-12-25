@@ -1,25 +1,35 @@
 import { getSessionForApi } from '@/lib/auth';
+import { ownsEvent } from '@/lib/access';
+import { dbErrorResponse, serverError } from '@/lib/apiError';
 import { supabaseAdmin } from '@/lib/supabase';
+import { isValidUuid } from '@/lib/uuid';
 import { NextResponse } from 'next/server';
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isValidUuid(id: string | undefined): id is string {
-  return typeof id === 'string' && UUID_REGEX.test(id);
-}
-
+/**
+ * Full event detail, including vendor applications and payment data.
+ * Only the event's owner can read it; everyone else gets the same 404 as for
+ * an event that does not exist.
+ */
 export async function GET(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
+    const { auth } = await getSessionForApi();
+    if (!auth) {
+      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
+    }
+
     const { id } = await context.params;
     if (!isValidUuid(id)) {
       return NextResponse.json(
         { error: 'Invalid event id' },
         { status: 400 }
       );
+    }
+
+    if (!(await ownsEvent(id, auth.user.sub))) {
+      return NextResponse.json({ error: 'Event not found' }, { status: 404 });
     }
 
     const [eventResult, vendorsResult, layoutResult] = await Promise.all([
@@ -44,27 +54,15 @@ export async function GET(
           { status: 404 }
         );
       }
-      console.error('GET /api/events/[id] event fetch error:', eventResult.error);
-      return NextResponse.json(
-        { error: eventResult.error.message },
-        { status: 500 }
-      );
+      return serverError('GET /api/events/[id]', eventResult.error, 'Failed to load event');
     }
 
     if (vendorsResult.error) {
-      console.error('GET /api/events/[id] vendors fetch error:', vendorsResult.error);
-      return NextResponse.json(
-        { error: vendorsResult.error.message },
-        { status: 500 }
-      );
+      return serverError('GET /api/events/[id]', vendorsResult.error, 'Failed to load event');
     }
 
     if (layoutResult.error) {
-      console.error('GET /api/events/[id] layout fetch error:', layoutResult.error);
-      return NextResponse.json(
-        { error: layoutResult.error.message },
-        { status: 500 }
-      );
+      return serverError('GET /api/events/[id]', layoutResult.error, 'Failed to load event');
     }
 
     const event = eventResult.data;
@@ -96,13 +94,7 @@ export async function GET(
       stats,
     });
   } catch (err) {
-    console.error('GET /api/events/[id] error:', err);
-    return NextResponse.json(
-      {
-        error: err instanceof Error ? err.message : 'Failed to fetch event',
-      },
-      { status: 500 }
-    );
+    return serverError('GET /api/events/[id]', err, 'Failed to load event');
   }
 }
 
@@ -137,7 +129,6 @@ export async function PUT(
       );
     }
     if (!auth.roles.includes('organizer')) {
-      console.error('PUT /api/events/[id] 403: role check failed. roles=', auth.roles, 'sub=', auth.user.sub);
       return NextResponse.json(
         { error: 'Organizer role required' },
         { status: 403 }
@@ -160,24 +151,8 @@ export async function PUT(
       );
     }
 
-    const { data: existing } = await supabaseAdmin
-      .from('events')
-      .select('id, organizer_id')
-      .eq('id', id)
-      .single();
-
-    if (!existing) {
-      return NextResponse.json(
-        { error: 'Event not found' },
-        { status: 404 }
-      );
-    }
-    if (existing.organizer_id !== auth.user.sub) {
-      console.error('PUT /api/events/[id] 403: ownership check failed. organizer_id=', existing.organizer_id, 'sub=', auth.user.sub);
-      return NextResponse.json(
-        { error: 'Not authorized to update this event' },
-        { status: 403 }
-      );
+    if (!(await ownsEvent(id, auth.user.sub))) {
+      return NextResponse.json({ error: 'Event not found' }, { status: 404 });
     }
 
     const update: Record<string, unknown> = {};
@@ -204,21 +179,11 @@ export async function PUT(
       .single();
 
     if (error) {
-      const message = error.message ?? String(error);
-      console.error('PUT /api/events/[id] Supabase error:', error.code, message, error.details);
-      return NextResponse.json(
-        { error: message },
-        { status: 500 }
-      );
+      return dbErrorResponse('PUT /api/events/[id]', error, 'Failed to update event');
     }
 
     return NextResponse.json(data);
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to update event';
-    console.error('PUT /api/events/[id] catch:', err);
-    return NextResponse.json(
-      { error: message },
-      { status: 500 }
-    );
+    return serverError('PUT /api/events/[id]', err, 'Failed to update event');
   }
 }

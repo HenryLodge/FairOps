@@ -1,9 +1,8 @@
 import { auth0 } from "@/lib/auth0";
 import { getProfileByAuth0Sub } from "@/lib/profile";
+import { rolesFromSession } from "@/lib/roles";
 import { redirect } from "next/navigation";
 import LoginButton from "@/components/LoginButton";
-
-const CLAIMS_NAMESPACE = "https://fair-ops.vercel.app";
 
 export default async function Home() {
   const session = await auth0.getSession();
@@ -11,13 +10,10 @@ export default async function Home() {
 
   // If authenticated, redirect to appropriate dashboard
   if (user) {
-    const jwtRoles: string[] =
-      (user[`${CLAIMS_NAMESPACE}/roles`] as string[] | undefined) ??
-      (user["fair-ops.vercel.app/roles"] as string[] | undefined) ??
-      [];
+    const tokenRoles = rolesFromSession(user);
 
-    if (jwtRoles.includes("organizer")) redirect("/dashboard");
-    if (jwtRoles.includes("vendor")) redirect("/vendor");
+    if (tokenRoles.includes("organizer")) redirect("/dashboard");
+    if (tokenRoles.includes("vendor")) redirect("/vendor");
 
     const profile = await getProfileByAuth0Sub(user.sub);
     if (profile?.role === "organizer") redirect("/dashboard");

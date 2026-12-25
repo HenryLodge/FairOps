@@ -8,6 +8,7 @@ import {
   SystemProgram,
   LAMPORTS_PER_SOL,
 } from "@solana/web3.js";
+import { boothFeeLamports as getBoothFeeLamports } from "@/lib/boothFee";
 
 const VENDOR_TYPES = ["food", "game", "merch", "ride"] as const;
 
@@ -17,16 +18,13 @@ const AREA_UNITS = [
 ] as const;
 const SQ_M_TO_SQ_FT = 10.7639;
 
-/** Default booth fee in SOL when event has none set */
-const DEFAULT_BOOTH_FEE_SOL = 0.1;
-
 const ESCROW_WALLET_ADDRESS =
   process.env.NEXT_PUBLIC_ESCROW_WALLET_ADDRESS ?? "";
 
 type ApplyFormProps = {
   eventId: string;
   eventName: string;
-  /** Booth fee in lamports (from event.default_booth_fee). Falls back to DEFAULT_BOOTH_FEE_SOL. */
+  /** Booth fee in lamports (from event.default_booth_fee). Falls back to the default fee. */
   boothFeeLamports?: number | null;
   onSuccess: () => void;
   onCancel: () => void;
@@ -53,10 +51,7 @@ export function ApplyForm({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const feeLamports =
-    boothFeeLamports && boothFeeLamports > 0
-      ? boothFeeLamports
-      : Math.round(DEFAULT_BOOTH_FEE_SOL * LAMPORTS_PER_SOL);
+  const feeLamports = getBoothFeeLamports(boothFeeLamports);
   const feeSol = feeLamports / LAMPORTS_PER_SOL;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -76,6 +71,18 @@ export function ApplyForm({
     }
     setLoading(true);
     try {
+      // Check for an earlier application before any money moves.
+      const existingRes = await fetch(`/api/vendors?eventId=${eventId}`);
+      const existing = (await existingRes.json().catch(() => ({}))) as { vendors?: unknown[] };
+      if (!existingRes.ok || !existing.vendors) {
+        setError("Could not check your existing applications. You have not been charged. Please try again.");
+        return;
+      }
+      if (existing.vendors.length > 0) {
+        setError("You have already applied to this event. You have not been charged.");
+        return;
+      }
+
       // 0. Pre-flight: check the vendor has enough SOL
       const balanceLamports = await connection.getBalance(publicKey, "confirmed");
       // Need fee lamports + ~5000 lamports for the tx fee
@@ -141,7 +148,6 @@ export function ApplyForm({
           powerNeeded,
           txSignature: signature,
           walletAddress: publicKey.toBase58(),
-          boothFee: feeLamports,
         }),
       });
       const data = await res.json().catch(() => ({}));

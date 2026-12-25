@@ -61,26 +61,41 @@ export function getEscrowPublicKey(): PublicKey {
   return getEscrowKeypair().publicKey;
 }
 
+/** The payment itself is missing or wrong, so the message is safe to show the vendor. */
+export class PaymentVerificationError extends Error {}
+
+/**
+ * How old a payment may be when it is submitted. Applications settled before
+ * vendors.escrow_tx existed have no record of their original payment, so this
+ * is what stops those old payments from being used again.
+ */
+const MAX_PAYMENT_AGE_SECONDS = 24 * 60 * 60;
+
 export type VerifyEscrowTransferParams = {
   signature: string;
+  /** The wallet that must have sent the payment. Refunds go back to it. */
+  payer: string;
   expectedLamports: number;
-  escrowWallet: PublicKey | string;
+  escrowWallet: PublicKey;
 };
 
 /**
- * Verify that a transaction is confirmed and sent the expected lamports to the escrow wallet.
+ * Verify that a recent, confirmed transaction moved at least the expected lamports
+ * from the payer to the escrow wallet, and return the amount it moved.
  * Retries a few times to handle the delay between client confirmation and server visibility.
- * Returns the parsed tx meta on success; throws on missing, failed, or invalid tx.
+ * Throws PaymentVerificationError on a missing, failed, or invalid transaction.
  */
 export async function verifyEscrowTransfer(
   connection: Connection,
   params: VerifyEscrowTransferParams
-): Promise<ParsedTransactionWithMeta> {
-  const { signature, expectedLamports, escrowWallet } = params;
-  const escrowPubkey =
-    typeof escrowWallet === "string"
-      ? new PublicKey(escrowWallet)
-      : escrowWallet;
+): Promise<number> {
+  const { signature, payer, expectedLamports } = params;
+  const escrow = params.escrowWallet.toBase58();
+
+  // The escrow wallet signs releases and refunds. Those are not vendor payments.
+  if (payer === escrow) {
+    throw new PaymentVerificationError("The escrow wallet cannot pay for an application.");
+  }
 
   // Retry up to 5 times (total ~15s) — the transaction may be confirmed on the
   // client side but not yet visible to a different RPC node the server connects to.
@@ -100,49 +115,42 @@ export async function verifyEscrowTransfer(
   }
 
   if (!tx) {
-    throw new Error(
-      "Transaction not found after multiple attempts. It may not have been confirmed yet — please try again."
+    throw new PaymentVerificationError(
+      "Transaction not found after multiple attempts. It may not have been confirmed yet."
     );
   }
 
   const meta = tx.meta;
   if (!meta) {
-    throw new Error("Transaction has no metadata.");
+    throw new PaymentVerificationError("Transaction has no metadata.");
   }
   if (meta.err !== null && meta.err !== undefined) {
-    throw new Error(
+    throw new PaymentVerificationError(
       `Transaction failed on-chain: ${JSON.stringify(meta.err)}`
     );
   }
 
-  const accountKeys = tx.transaction.message.accountKeys;
-  if (!accountKeys?.length || !meta.preBalances || !meta.postBalances) {
-    throw new Error("Transaction missing account or balance data.");
+  if (!tx.blockTime) {
+    throw new PaymentVerificationError("Transaction has no confirmation time yet.");
   }
-  if (meta.preBalances.length !== accountKeys.length || meta.postBalances.length !== accountKeys.length) {
-    throw new Error("Account and balance array length mismatch.");
+  if (Date.now() / 1000 - tx.blockTime > MAX_PAYMENT_AGE_SECONDS) {
+    throw new PaymentVerificationError("This payment is more than a day old.");
   }
 
-  const escrowIndex = accountKeys.findIndex((acc) => {
-    const pk = typeof acc.pubkey === "string" ? acc.pubkey : acc.pubkey?.toBase58?.() ?? "";
-    return pk === escrowPubkey.toBase58();
-  });
+  let paidLamports = 0;
+  for (const instruction of tx.transaction.message.instructions) {
+    if (!("parsed" in instruction) || instruction.program !== "system") continue;
+    const { type, info } = instruction.parsed;
+    if (type === "transfer" && info.source === payer && info.destination === escrow) {
+      paidLamports += info.lamports;
+    }
+  }
 
-  if (escrowIndex === -1) {
-    throw new Error(
-      "Escrow wallet is not an account in this transaction."
+  if (paidLamports < expectedLamports) {
+    throw new PaymentVerificationError(
+      `This wallet paid ${paidLamports} lamports into escrow, expected ${expectedLamports}.`
     );
   }
 
-  const preBalance = meta.preBalances[escrowIndex] ?? 0;
-  const postBalance = meta.postBalances[escrowIndex] ?? 0;
-  const receivedLamports = postBalance - preBalance;
-
-  if (receivedLamports < expectedLamports) {
-    throw new Error(
-      `Escrow received ${receivedLamports} lamports, expected ${expectedLamports}.`
-    );
-  }
-
-  return tx;
+  return paidLamports;
 }

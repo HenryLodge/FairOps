@@ -1,3 +1,4 @@
+import { reportError } from './apiError';
 import { supabaseAdmin } from './supabase';
 
 export type ProfileRole = 'organizer' | 'vendor';
@@ -27,7 +28,7 @@ export async function getProfileByAuth0Sub(
     .maybeSingle();
 
   if (error) {
-    console.error('[profile] getProfileByAuth0Sub error:', error);
+    reportError('profile-read', error);
     return null;
   }
   return data as Profile | null;
@@ -45,7 +46,7 @@ export async function deleteProfileByAuth0Sub(
     .eq('auth0_sub', auth0Sub);
 
   if (error) {
-    console.error('[profile] deleteProfileByAuth0Sub error:', error);
+    reportError('profile-delete', error);
     return false;
   }
   return true;

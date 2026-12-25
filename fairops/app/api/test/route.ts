@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth0 } from "@/lib/auth0";
-
-const CLAIMS_NAMESPACE = "https://fair-ops.vercel.app";
+import { rolesFromSession } from "@/lib/roles";
 
 /**
  * GET /api/test
@@ -23,8 +22,7 @@ export async function GET() {
     }
 
     const user = session.user;
-    const roles: string[] =
-      (user[`${CLAIMS_NAMESPACE}/roles`] as string[] | undefined) ?? [];
+    const roles = rolesFromSession(user);
 
     return NextResponse.json({
       message: "Auth pipeline is working!",

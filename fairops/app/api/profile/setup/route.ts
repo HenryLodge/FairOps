@@ -1,5 +1,6 @@
 import { getSessionForApi } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
+import { serverError } from '@/lib/apiError';
 import { NextResponse } from 'next/server';
 
 const ROLES = ['organizer', 'vendor'] as const;
@@ -63,11 +64,7 @@ export async function POST(request: Request) {
       .single();
 
     if (error) {
-      console.error('POST /api/profile/setup error:', error);
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return serverError('POST /api/profile/setup', error, 'Failed to complete setup');
     }
 
     return NextResponse.json({
@@ -75,13 +72,6 @@ export async function POST(request: Request) {
       redirectTo: role === 'organizer' ? '/dashboard' : '/vendor',
     });
   } catch (err) {
-    console.error('POST /api/profile/setup error:', err);
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error ? err.message : 'Failed to complete setup',
-      },
-      { status: 500 }
-    );
+    return serverError('POST /api/profile/setup', err, 'Failed to complete setup');
   }
 }

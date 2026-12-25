@@ -1,4 +1,5 @@
 import { getSessionForApi } from '@/lib/auth';
+import { dbErrorResponse, serverError } from '@/lib/apiError';
 import { supabaseAdmin } from '@/lib/supabase';
 import { isValidUuid } from '@/lib/uuid';
 import { NextResponse } from 'next/server';
@@ -130,22 +131,11 @@ export async function PUT(
       .single();
 
     if (error) {
-      console.error('PUT /api/vendors/[id] error:', error);
-      return NextResponse.json(
-        { error: error.message },
-        { status: 500 }
-      );
+      return dbErrorResponse('PUT /api/vendors/[id]', error, 'Failed to update application');
     }
 
     return NextResponse.json(data);
   } catch (err) {
-    console.error('PUT /api/vendors/[id] catch:', err);
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error ? err.message : 'Failed to update application',
-      },
-      { status: 500 }
-    );
+    return serverError('PUT /api/vendors/[id]', err, 'Failed to update application');
   }
 }

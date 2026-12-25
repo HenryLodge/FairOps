@@ -1,6 +1,8 @@
 import { getSessionForApi } from '@/lib/auth';
 import { supabaseAdmin } from '@/lib/supabase';
 import { IMAGE_MODEL, buildLayoutPrompt, type VenueShapeInfo } from '@/lib/gemini';
+import { serverError } from '@/lib/apiError';
+import { saveActiveLayout } from '@/lib/layouts';
 import { geminiErrorResponse, getGeminiClient } from '@/lib/geminiKey';
 import { boundsToMetrics, type VenueMetrics } from '@/lib/venueBounds';
 import { renderShapeBoundary } from '@/lib/renderShapeBoundary';
@@ -396,40 +398,15 @@ export async function POST(request: Request) {
     /* ---------- 9. Parse reasoning + safety notes ---------- */
     const { reasoning, safetyNotes } = parseTextResponse(textContent);
 
-    /* ---------- 10. Deactivate existing active layouts ---------- */
-    await supabaseAdmin
-      .from('layouts')
-      .update({ is_active: false })
-      .eq('event_id', eventId)
-      .eq('is_active', true);
+    /* ---------- 10. Save as the active layout ---------- */
+    const layout = await saveActiveLayout(eventId, {
+      image: imageBase64,
+      mimeType: imageMimeType,
+      safetyNotes,
+      reasoning,
+    });
 
-    /* ---------- 11. Insert new layout ---------- */
-    const { data: layout, error: insertError } = await supabaseAdmin
-      .from('layouts')
-      .insert({
-        event_id: eventId,
-        layout_data: {
-          image: imageBase64,
-          mimeType: imageMimeType,
-          safetyNotes,
-        },
-        reasoning,
-        is_active: true,
-      })
-      .select('id, layout_data, reasoning, is_active')
-      .single();
-
-    if (insertError) {
-      console.error('[optimize] Failed to save layout:', insertError);
-      return NextResponse.json(
-        { error: 'Failed to save layout' },
-        { status: 500 },
-      );
-    }
-
-    console.log('[optimize] Layout saved successfully:', layout.id);
-
-    /* ---------- 12. Return result ---------- */
+    /* ---------- 11. Return result ---------- */
     return NextResponse.json({
       layout: {
         id: layout.id,
@@ -443,13 +420,6 @@ export async function POST(request: Request) {
     const geminiResponse = geminiErrorResponse(err, 'optimize');
     if (geminiResponse) return geminiResponse;
 
-    console.error('[optimize] Unhandled error:', err);
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error ? err.message : 'Internal server error',
-      },
-      { status: 500 },
-    );
+    return serverError('optimize', err, 'Failed to generate the layout. Please try again.');
   }
 }
